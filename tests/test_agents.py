@@ -1,6 +1,8 @@
 """Named subagents: NAME.md files with front matter, listed to the model and run as child sessions."""
 import json
 
+import pytest
+
 from freehand import cli, session, ui
 
 
@@ -56,3 +58,22 @@ def test_print_with_agent_flag_and_unknown_agent(tmp_path, isolated_home, monkey
     assert "No agent named 'nope'" in capsys.readouterr().err
     assert cli.main(["agent", "list"]) == 0
     assert "No agents" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("argv", [
+    ["run", "reviewer", "check foo.py", "--model", "m1", "--effort", "low"],
+    ["run", "reviewer", "--model", "m1", "--effort", "low", "check foo.py"],
+    ["run", "--model", "m1", "reviewer", "--effort", "low", "check foo.py"],
+    ["--model", "m1", "--effort", "low", "run", "reviewer", "check foo.py"],
+])
+def test_agent_run_takes_options_in_any_place(monkeypatch, argv):
+    seen = []
+    monkeypatch.setattr(cli, "run_print", lambda task, cwd, overrides, *a, **kw: seen.append((task, overrides, kw)) or 0)
+    assert cli.main(["agent", *argv]) == 0
+    assert seen == [("check foo.py", {"model": "m1", "reasoning_effort": "low"}, {"agent": "reviewer"})]
+
+
+def test_agent_run_still_rejects_unknown_options(capsys):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["agent", "run", "reviewer", "task", "--nope"])
+    assert stop.value.code == 2 and "--nope" in capsys.readouterr().err

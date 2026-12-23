@@ -715,7 +715,14 @@ def parse(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespac
         if getattr(args, "action", None) == "add":
             args.argv = argv[cut + 1:]
             return args
-    return parser.parse_args(argv)
+    args, rest = parser.parse_known_args(argv)
+    if rest and getattr(args, "func", None) is cmd_agent and not any(word.startswith("-") for word in rest):
+        # `agent run NAME --model M TASK`: argparse before 3.12.7 gives up on words that follow an option
+        words = [w for w in (args.name, *args.task, *rest) if w is not None]
+        args.name, args.task, rest = words[0], words[1:], []
+    if rest:
+        parser.error(f"unrecognized arguments: {' '.join(rest)}")
+    return args
 
 
 def pick_session(cwd: Path, wanted: str | None, latest: bool) -> Path | None:
