@@ -440,21 +440,22 @@ def test_windows_checkpoint_and_turn_locks_allow_readers_but_block_removal(isola
 
 def test_windows_personal_status_uses_git_bash_and_no_console(monkeypatch, tmp_path):
     from freehand import hooks
+    from contextlib import nullcontext
     from types import SimpleNamespace
     spec = {"command": "printf '%s' '当前目录'", "timeout_s": 3}
     monkeypatch.setattr(osutil, "WINDOWS", True)
     monkeypatch.setattr(osutil, "find_bash", lambda: "C:/Program Files/Git/bin/bash.exe")
     monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
 
-    def run(argv, **kwargs):
+    def popen(argv, **kwargs):
         assert not kwargs["shell"] and argv[:2] == [osutil.find_bash(), "-c"]
         assert kwargs["env"][osutil.COMMAND_ENV] == spec["command"]
         assert kwargs["creationflags"] == subprocess.CREATE_NO_WINDOW
         assert kwargs["cwd"] == str(tmp_path)
         kwargs["stdout"].write("当前目录\r\n".encode())
-        return SimpleNamespace(returncode=0)
+        return nullcontext(SimpleNamespace(returncode=0, wait=lambda timeout=None: 0))
 
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", popen)
     assert hooks.run_status_line_command(spec, {}, tmp_path) == "当前目录"
     monkeypatch.setattr(osutil, "find_bash", lambda: None)
     assert hooks.run_status_line_command(spec, {}, tmp_path) is None
