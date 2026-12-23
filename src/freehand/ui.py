@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from rich import box
 from rich._loop import loop_first
@@ -55,6 +55,7 @@ COMMAND_GROUPS = [
         "/undo": "put the files back as they were before your last message",
         "/copy": "copy the model's last reply (/copy 2: the one before it; /copy code: a code block in it)",
         "/fork": "copy this conversation into a new session and go on there (also /branch)",
+        "/compact": "summarize the older messages to free context (/compact WORDS: what to focus on)",
         "/context": "open the model's editable transcript in $EDITOR",
         "/thinking": "show the model's reasoning summaries (full) or leave them out",
         "/export": "save this session as a web page (or Markdown: /export notes.md)",
@@ -1929,7 +1930,37 @@ class Interactive:
                 for c in commands}
         return {**COMMANDS, **mine}
 
-    def start_turn(self, text: str, images: list[tuple[str, bytes]] | None = None) -> None:
+    def compact(self, focus: str) -> None:
+        """/compact: summarize the older messages now, in the working thread, so that Esc stops it and what is
+        typed meanwhile is sent once it is done."""
+        if self.fresh:
+            self.say("Nothing to compact yet.", "dim")
+            return
+
+        def run() -> bool:
+            try:
+                outcome = self.agent.compact(focus)
+            except (Cancelled, KeyboardInterrupt):
+                self.renderer.notice("Compaction stopped; the context is unchanged.", "dim")
+                return False
+            except SessionBusy as exc:
+                self.renderer.notice(str(exc), "err")
+                return False
+            except Exception as exc:  # noqa: BLE001
+                self.renderer.notice(f"error: {exc!r}", "err")
+                return False
+            if outcome == "nothing":
+                self.renderer.notice("Nothing to compact: there are no older messages to summarize.", "dim")
+            self.renderer.close_line()
+            self.status_cmd.trigger()
+            return True
+
+        self.start_turn(None, before=run)
+
+    def start_turn(self, text: str | None, images: list[tuple[str, bytes]] | None = None,
+                   before: Callable[[], bool] | None = None) -> None:
+        """Work in the background until no message is left. *before* runs first, in place of a message; when it
+        returns False, what was typed meanwhile goes back to the input."""
         self.agent.reset_cancel()
         self.busy, self.stopping, self.quit_requested = True, False, False
         self.turns_started += 1
@@ -1937,20 +1968,26 @@ class Interactive:
         self.renderer.stream_chars = 0
 
         def work() -> None:
+            def leftover() -> str | None:
+                with self.queue_lock:
+                    leftovers = self.agent.take_inbox()   # sent after the model's last step: the next message
+                    if leftovers:
+                        self.queued.clear()
+                message = "\n\n".join(leftovers) if leftovers else None
+                if message:
+                    self.renderer.user(message)
+                return message
+
             try:
-                message: str | None = text
+                message = text
+                if before is not None:
+                    message = leftover() if before() else None
                 attached = images or []
                 while message:
                     if not self.send(message, attached):
                         break
                     attached = []
-                    with self.queue_lock:
-                        leftovers = self.agent.take_inbox()   # sent after the model's last step: the next message
-                        if leftovers:
-                            self.queued.clear()
-                    message = "\n\n".join(leftovers) if leftovers else None
-                    if message:
-                        self.renderer.user(message)
+                    message = leftover()
             finally:
                 with self.queue_lock:
                     self.return_pending()
@@ -2578,6 +2615,8 @@ class Interactive:
             self.fork()
         elif cmd == "/status":
             self.status()
+        elif cmd == "/compact":
+            self.compact(arg)
         elif cmd == "/context":
             editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or (
                 "notepad" if sys.platform == "win32" else "vi")

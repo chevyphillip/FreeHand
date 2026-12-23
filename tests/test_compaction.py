@@ -564,3 +564,56 @@ def test_zero_budget_prevents_even_the_first_summary(tmp_path):
         assert not server.requests
     finally:
         server.close()
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
+def test_compact_on_demand_works_while_automatic_summaries_are_off(tmp_path, provider):
+    a, _ = agent(tmp_path, provider=provider, compaction={"enabled": False})
+    original, prompts, events = copy.deepcopy(a.items), [], []
+    a.observer = lambda kind, data: events.append((kind, data))
+
+    def respond():
+        prompts.append(c.text(a._summary_request.items[0]["content"]))
+        return {"status": "completed", "output": [say("checkpoint")], "content": [anthropic_text("checkpoint")],
+                "choices": [{"message": {"role": "assistant", "content": "checkpoint"}}]}
+
+    a.call_model = respond
+    a.provider.digest = lambda resp, _: ([], [], "checkpoint")
+    assert a.compact("the API decisions") == "compacted"
+    assert len(prompts) == 1 and prompts[0].endswith("what to focus on:\nthe API decisions")
+    assert c.text(a.items[0]["content"]) == c.PREFIX + "checkpoint" + c.SUFFIX and a.items[1:] == original[-1:]
+    assert a.meta["last_context_tokens"] == a.context_est < c.estimate(original)
+    data = next(d for k, d in events if k == "compaction")
+    assert data["reason"] == "manual" and not data["fallback"]
+    archive, = a.out_dir.glob("compaction-*.json")
+    assert json.loads(archive.read_text())["items"] == original
+
+
+def test_compact_on_demand_shortens_a_conversation_smaller_than_the_recent_part(tmp_path):
+    a, _ = agent(tmp_path, compaction={"keep_recent_tokens": 20000})
+    a.call_model = lambda: {"status": "completed", "output": [say("checkpoint")]}
+    assert not a.compact_context(force=True)
+    assert a.compact() == "compacted" and len(a.items) == 2
+
+
+def test_compact_on_demand_leaves_the_session_as_it_was_when_it_cannot_finish(tmp_path):
+    a, mod = agent(tmp_path)
+    original, notes = copy.deepcopy(a.items), list(a.notes)
+
+    def failed():
+        raise mod.ModelError(400, "summary request failed")
+
+    def stopped():
+        a.cancel()
+        raise mod.Cancelled()
+
+    a.call_model = failed
+    assert a.compact() == "failed" and a.items == original
+    a.call_model = stopped
+    with pytest.raises(mod.Cancelled):
+        a.compact()
+    assert transcript(a.h) == a.items == original
+    assert a.notes == notes and not a._cancel.is_set()         # no turn was interrupted
+    a.items = [user("only one message")]
+    a.save_transcript()
+    assert a.compact() == "nothing"

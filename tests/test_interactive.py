@@ -505,3 +505,69 @@ def test_instruction_fallbacks_ignores_paths_hidden_names_and_duplicates(tmp_pat
     assert session.project_files(sub) == []
     session.save_setting("instruction_fallbacks", [*bad, "RULES.md", "RULES.md"])
     assert [f.name for f in session.project_files(sub)] == ["RULES.md"]
+
+
+def test_compact_summarizes_now_and_then_sends_what_was_typed_meanwhile(tmp_path):
+    release = threading.Event()
+
+    def later(body):                          # a summary is asked for without tools, in one request or two
+        if body.get("tools"):
+            return [say("Third answer.")]
+        release.wait(20)
+        return [say("checkpoint")]
+
+    srv = FakeResponses([[say("First answer. " + "x" * 6000)], [say("Second answer.")], *[later] * 3])
+    try:
+        session.save_setting("api_base", srv.url)
+        d = session.create(tmp_path, interactive=True)
+        drv = Driver(d, tmp_path)
+        drv.send("/compact\r")
+        wait_until(lambda: "Nothing to compact yet." in drv.out, what="the answer to an empty session")
+        drv.turn("first question")
+        drv.turn("second question")
+        drv.send("/compact keep the file names\r")
+        wait_until(lambda: len(srv.requests) == 3, what="the summary request")
+        drv.send("third question\r")
+        wait_until(lambda: drv.app.queued == ["third question"], what="the queued message")
+        release.set()
+        wait_until(lambda: "Third answer." in drv.out, what="the next turn")
+        drv.wait_idle()
+        drv.quit()
+    finally:
+        release.set()
+        srv.close()
+    assert "keep the file names" in str(srv.requests[2]["input"]) and not srv.requests[2].get("tools")
+    sent = str(srv.requests[-1]["input"])
+    assert "checkpoint" in sent and "third question" in sent and "x" * 6000 not in sent
+    assert "Context compacted:" in drv.out
+
+
+def test_esc_stops_compact_and_the_context_stays(tmp_path):
+    release = threading.Event()
+
+    def summary(body):
+        release.wait(20)
+        return [say("checkpoint")]
+
+    srv = FakeResponses([[say("First answer. " + "x" * 6000)], [say("Second answer.")], summary,
+                         [say("Third answer.")]])
+    try:
+        session.save_setting("api_base", srv.url)
+        d = session.create(tmp_path, interactive=True)
+        drv = Driver(d, tmp_path)
+        drv.turn("first question")
+        drv.turn("second question")
+        before = transcript(d)
+        drv.send("/compact\r")
+        wait_until(lambda: len(srv.requests) == 3, what="the summary request")
+        drv.send("\x1b")
+        wait_until(lambda: "Compaction stopped" in drv.out, what="the stop")
+        release.set()
+        drv.wait_idle()
+        assert transcript(d) == before
+        drv.turn("third question")
+        drv.quit()
+    finally:
+        release.set()
+        srv.close()
+    assert "x" * 6000 in str(srv.requests[3]["input"]) and "interrupted your previous turn" not in str(srv.requests[3])

@@ -1477,7 +1477,32 @@ class Agent:
         self.journal(kind, **fields)
         self.observe(kind, **fields)
 
-    def compact_context(self, *, force: bool = False) -> bool:
+    def compact(self, focus: str = "") -> str:
+        """The person's /compact, between turns: summarize now, whatever the threshold. Returns "compacted",
+        "nothing" (no older messages to summarize) or "failed" (the event said why; the context is as it was)."""
+        with self._session_lock():
+            self.sync()
+            try:
+                self._check_cancel()
+                self.load_transcript_if_edited(when="between turns")
+                # A conversation shorter than the recent part kept by default is still one the person wants shorter.
+                keep = _compaction.settings(self.cfg)["keep_recent_tokens"]
+                if _compaction.prepare(self.items, keep) is None:
+                    keep = 0
+                    if _compaction.prepare(self.items, keep) is None:
+                        return "nothing"
+                if not self.compact_context(force=True, reason="manual", focus=focus, keep=keep):
+                    return "failed"
+            except Cancelled:
+                self._cancel.clear()              # no turn was interrupted: the model has nothing to be told
+                raise
+            # No request follows to report the real size, and every display reads this one.
+            self.meta["last_context_tokens"] = self.context_est
+            self.save_meta()
+            return "compacted"
+
+    def compact_context(self, *, force: bool = False, reason: str = "", focus: str = "",
+                        keep: int | None = None) -> bool:
         opts = _compaction.settings(self.cfg)
         before = _compaction.context_tokens(self)
         # Off, compaction is still a last resort at the window's edge: a turn that overflows is lost anyway, and a
@@ -1485,14 +1510,14 @@ class Agent:
         limit = _compaction.threshold(self.cfg, opts if opts["enabled"] else {**opts, "threshold_tokens": None})
         if not force and (limit is None or before <= limit):
             return False
-        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"])
+        prepared = _compaction.prepare(self.items, opts["keep_recent_tokens"] if keep is None else keep)
         if prepared is None:
             return False
         self._check_cancel()
         original, original_cfg = self.items, self.cfg
         last_context, context_est = self.meta["last_context_tokens"], self.context_est
         original_sha = self.transcript_sha
-        reason = "overflow" if force else "threshold" if opts["enabled"] else "fallback"
+        reason = reason or ("overflow" if force else "threshold" if opts["enabled"] else "fallback")
         self.observe("compaction_start", tokens_before=before, reason=reason)
         summary = ""
         try:
@@ -1508,7 +1533,7 @@ class Agent:
                 # A split summary can have spent the budget on its first part.
                 if stop := self._budget_stop():
                     raise ValueError(stop)
-                content = _compaction.prompt(messages, self.provider, previous, split)
+                content = _compaction.prompt(messages, self.provider, previous, split, focus)
                 request.items = [self.provider.user([{"type": "input_text", "text": content}])]
                 cap = int(original_cfg.get("max_output_tokens") or 16384)
                 window = original_cfg.get("context_window")
@@ -1576,7 +1601,7 @@ class Agent:
         self.save_meta()
         self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
                               old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason=reason, fallback=not opts["enabled"])
+                              reason=reason, fallback=not opts["enabled"] and reason != "manual")
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #

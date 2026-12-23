@@ -241,11 +241,15 @@ def serialize(items: list[dict[str, Any]], provider: Any) -> str:
     return "\n\n".join(lines)
 
 
-def prompt(items: list[dict[str, Any]], provider: Any, previous: str = "", split: bool = False) -> str:
+def prompt(items: list[dict[str, Any]], provider: Any, previous: str = "", split: bool = False,
+           focus: str = "") -> str:
     result = "<conversation>\n" + serialize(items, provider) + "\n</conversation>\n\n"
     if previous:
         result += "<previous-summary>\n" + previous + "\n</previous-summary>\n\n"
-    return result + (SPLIT_FORMAT if split else FORMAT)
+    result += SPLIT_FORMAT if split else FORMAT
+    if focus:
+        result += "\n\nThe person asked for this summary and said what to focus on:\n" + focus
+    return result
 
 
 def overflow(exc: Any) -> bool:

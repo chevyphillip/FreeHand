@@ -303,6 +303,10 @@ only an overflow error triggers it), or when the service reports an overflow. A 
 otherwise end as *context full*; a model that keeps its own context short never reaches it. Small models with short
 windows are the case it is for.
 
+**On demand.** `/compact` in the terminal summarizes the same way at once, whatever `enabled` and the threshold say;
+`/compact WORDS` tells the summarizer what to focus on. It keeps `keep_recent_tokens` of recent messages, or only the
+last ones when the whole conversation is shorter than that. Esc stops it and leaves the context as it was.
+
 Summaries are **lossy** and incur additional model usage, included in normal totals and marked as `compaction`
 in the model-call journal. Thinking blocks are excluded from summary input; each older tool result is limited
 to its first 2,000 characters. File paths and operations are retained through the summary, not inferred from
