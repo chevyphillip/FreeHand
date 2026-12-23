@@ -525,6 +525,7 @@ def test_compact_summarizes_now_and_then_sends_what_was_typed_meanwhile(tmp_path
         wait_until(lambda: "Nothing to compact yet." in drv.out, what="the answer to an empty session")
         drv.turn("first question")
         drv.turn("second question")
+        (session.auth.home() / "AGENTS.md").write_text("Always answer in French.")      # written since the start
         drv.send("/compact keep the file names\r")
         wait_until(lambda: len(srv.requests) == 3, what="the summary request")
         drv.send("third question\r")
@@ -539,7 +540,8 @@ def test_compact_summarizes_now_and_then_sends_what_was_typed_meanwhile(tmp_path
     assert "keep the file names" in str(srv.requests[2]["input"]) and not srv.requests[2].get("tools")
     sent = str(srv.requests[-1]["input"])
     assert "checkpoint" in sent and "third question" in sent and "x" * 6000 not in sent
-    assert "Context compacted:" in drv.out
+    assert sent.count("Always answer in French.") == 1 and "<environment>" in sent
+    assert "Context compacted:" in drv.out and "AGENTS.md and skills reloaded" in drv.out
 
 
 def test_esc_stops_compact_and_the_context_stays(tmp_path):

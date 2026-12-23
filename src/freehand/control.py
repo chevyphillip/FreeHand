@@ -306,6 +306,9 @@ class Controller:
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, cwd)
+        self.agent.context_source = lambda: session.context_block(
+            self.cwd, project=self.agent.cfg.get("project_instructions", True) is not False,
+            mcp_names=self.mcp_names)
         resumed = bool(self.agent.start())
         self.fresh = not resumed or not self.agent.items
         self.snaps = Snapshots(session_dir, Path(self.agent.cfg.get("workdir") or cwd))

@@ -121,8 +121,10 @@ def compaction_note(data: dict[str, Any]) -> str:
     if data.get("error"):
         return "Context compaction skipped: " + str(data["error"])
     head = "Context nearly full, compacted as a fallback" if data.get("fallback") else "Context compacted"
+    kept = {"reloaded": "; AGENTS.md and skills reloaded", "kept": "; instructions kept"}
     return (f"{head}: {int(data.get('tokens_before') or 0):,} → "
-            f"~{int(data.get('estimated_tokens_after') or 0):,} tokens; original transcript archived")
+            f"~{int(data.get('estimated_tokens_after') or 0):,} tokens; original transcript archived"
+            + kept.get(str(data.get("instructions")), ""))
 
 
 def past_tense(title: str) -> str:
@@ -1342,6 +1344,7 @@ class Interactive:
         self.agent.observer = self.observe
         self.agent.steerable = True                # someone types here: a message can steer a running response
         hooks.attach(self.agent, session_dir, self.cwd)
+        self.agent.context_source = lambda: session.context_block(self.cwd, project=self.trusted())
         self.resumed = bool(self.agent.start())
         self.fresh = not self.resumed or not self.agent.items
         self.renderer.workdir = Path(self.agent.cfg.get("workdir") or self.cwd)
@@ -3407,6 +3410,8 @@ def run_headless(session_dir: Path, *, console: Console, json_out: Any = None, m
         saved_cfg = {}
     workdir = Path((saved_cfg.get("workdir") if isinstance(saved_cfg, dict) else None) or Path.cwd())
     hooks.attach(agent, session_dir, workdir)
+    agent.context_source = lambda: session.context_block(
+        workdir, project=agent.cfg.get("project_instructions", True) is not False)
     renderer: Any = (JsonEvents(json_out) if json_out is not None else
                      Renderer(console, workdir=workdir,
                               theme=session.load_settings().get("theme")))

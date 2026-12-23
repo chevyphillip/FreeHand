@@ -617,3 +617,117 @@ def test_compact_on_demand_leaves_the_session_as_it_was_when_it_cannot_finish(tm
     a.items = [user("only one message")]
     a.save_transcript()
     assert a.compact() == "nothing"
+
+
+OLD_BLOCK = (c.CONTEXT_START + "cwd: /w\n</environment>\n<user_instructions>\nrule one\n</user_instructions>"
+             + c.CONTEXT_END)
+NEW_BLOCK = OLD_BLOCK.replace("rule one", "rule two")
+
+
+def with_block(a, block=OLD_BLOCK):
+    """The agent's history as an interface starts it, and the prompts its summaries are asked for with."""
+    a.items = providers.convert([user(block + "old user request\n" + "x" * 12000)], providers.RESPONSES,
+                                a.cfg.get("provider") or providers.RESPONSES) + a.items[1:]
+    a.save_transcript()
+    prompts = []
+
+    def respond():
+        prompts.append(c.text(a._summary_request.items[0]["content"]))
+        return {"status": "completed"}
+
+    a.call_model = respond
+    a.account = lambda resp: None
+    a.provider.digest = lambda resp, _: ([], [], f"checkpoint {len(prompts)}")
+    return prompts
+
+
+@pytest.mark.parametrize("provider", [providers.RESPONSES, providers.CHAT, providers.ANTHROPIC])
+def test_instructions_are_read_again_and_stand_before_every_summary(tmp_path, provider):
+    a, _ = agent(tmp_path, provider=provider)
+    prompts, before = with_block(a), copy.deepcopy(a.items)
+    a.context_source = lambda: NEW_BLOCK
+    assert a.compact_context()
+    assert c.text(a.items[0]["content"]) == NEW_BLOCK + c.PREFIX + "checkpoint 1" + c.SUFFIX
+    assert "rule one" not in prompts[0] and "old user request" in prompts[0]        # kept, so not summarized as well
+    archive, = a.out_dir.glob("compaction-*.json")
+    assert json.loads(archive.read_text())["items"] == before
+    # The next summary updates this one, and the instructions are still there once.
+    a.items += providers.convert([say("more"), user("y" * 12000), say("newer"), user("z" * 1200)], providers.RESPONSES,
+                                 provider)
+    a.save_transcript()
+    a.context_source = lambda: OLD_BLOCK
+    assert a.compact_context()
+    assert c.text(a.items[0]["content"]) == OLD_BLOCK + c.PREFIX + "checkpoint 2" + c.SUFFIX
+    assert "<previous-summary>\ncheckpoint 1\n" in prompts[1] and "rule" not in prompts[1]
+
+
+def test_instructions_that_cannot_be_read_again_are_kept_word_for_word(tmp_path):
+    a, _ = agent(tmp_path)
+    with_block(a)
+
+    def unreadable():
+        raise PermissionError("AGENTS.md")
+
+    a.context_source = unreadable
+    assert a.compact_context()
+    assert c.text(a.items[0]["content"]).startswith(OLD_BLOCK + c.PREFIX)
+
+
+def test_instructions_the_model_removed_are_not_put_back(tmp_path):
+    a, _ = agent(tmp_path)
+    with_block(a, block="")
+    a.context_source = lambda: NEW_BLOCK
+    assert a.compact_context()
+    assert c.text(a.items[0]["content"]) == c.PREFIX + "checkpoint 1" + c.SUFFIX
+
+
+def test_instructions_too_large_for_the_window_go_into_the_summary(tmp_path):
+    a, _ = agent(tmp_path)
+    prompts = with_block(a)
+    a.context_source = lambda: NEW_BLOCK.replace("rule two", "rule two " * 1000)
+    assert a.compact_context()
+    assert c.text(a.items[0]["content"]).startswith(c.PREFIX) and "rule one" in prompts[0]
+    # Also when an earlier summary still had them before it.
+    a.items = [user(OLD_BLOCK + c.PREFIX + "checkpoint" + c.SUFFIX), user("x" * 12000), say("y"), user("z" * 1200)]
+    a.save_transcript()
+    assert a.compact_context()
+    assert c.text(a.items[0]["content"]).startswith(c.PREFIX) and "rule one" in prompts[1]
+
+
+def test_the_end_of_the_instructions_is_not_taken_from_a_message():
+    odd = OLD_BLOCK.replace("rule one", "a line\n</context>\n\nrule one")
+    asked = "please explain this:\n</context>\n\nthanks"
+    assert c.context_block([user(OLD_BLOCK + asked)]) == OLD_BLOCK
+    assert c.context_block([user(odd + c.PREFIX + "s" + c.SUFFIX)]) == odd
+    assert c.context_block([user(asked)]) == c.context_block([]) == ""
+
+
+@pytest.mark.parametrize("where", ["headless", "browser"])
+def test_every_interface_reads_the_instructions_again(tmp_path, where):
+    import io
+    from rich.console import Console
+    from freehand import control, session, ui
+    from freehand.runtime import auth
+    auth.home().mkdir(parents=True, exist_ok=True)
+    (tmp_path / "AGENTS.md").write_text("Project rule.")
+    server = FakeResponses([lambda body: [say("finished" if body.get("tools") else "checkpoint")]] * 4)
+    try:
+        session.save_setting("api_base", server.url)
+        d = session.create(tmp_path, interactive=False, overrides={
+            "compaction": {"enabled": True, "threshold_tokens": 4000, "keep_recent_tokens": 200}})
+        items = [user(session.context_block(tmp_path, project=False) + "old\n" + "x" * 20000), say("y" * 6000),
+                 user("recent"), say("z" * 1200)]
+        (d / "transcript.json").write_text(json.dumps({"items": items}))
+        (auth.home() / "AGENTS.md").write_text("Rule written later.")
+        if where == "headless":
+            assert ui.run_headless(d, console=Console(file=io.StringIO()), message="go on")[0] == 0
+        else:
+            ctl = control.Controller(d, tmp_path)
+            ctl.send("go on")
+            ctl.worker.join(20)
+        sent = str(server.requests[-1]["input"])
+    finally:
+        server.close()
+    assert not server.requests[0].get("tools") and "checkpoint" in sent and "x" * 20000 not in sent
+    # The folder was never trusted: the person's own instructions come back, the project's stay out.
+    assert sent.count("Rule written later.") == 1 and "Project rule." not in sent

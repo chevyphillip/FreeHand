@@ -768,6 +768,7 @@ class Agent:
         self.observer: Callable[[str, dict[str, Any]], Any] | None = None   # a display: model calls, tools, edits, logs
         self.pre_bash_hook: Callable[[str], str | None] | None = None
         self.post_bash_hook: Callable[[str, int, float], Any] | None = None
+        self.context_source: Callable[[], str] | None = None   # the session's opening block, as it reads now
         self.log_to_stderr = True
         self.login_hint = "`freehand login`"          # how the person signs in again where they are (ui: /login)
         try:
@@ -1477,6 +1478,20 @@ class Agent:
         self.journal(kind, **fields)
         self.observe(kind, **fields)
 
+    def _context_block(self, old: str, limit: int | None) -> tuple[str, str]:
+        """What stands before a summary: the session's opening block (environment, AGENTS.md, skills) word for word,
+        read again when the interface can. Instructions put into a summary are no longer the person's words. Returns
+        the block and "reloaded", "kept" or "" (there was none, or it would fill a small window by itself)."""
+        block, how = old, "kept"
+        if old and self.context_source is not None:
+            try:
+                block, how = self.context_source(), "reloaded"
+            except Exception as exc:  # noqa: BLE001  (an unreadable file must not cost the person the instructions)
+                self.log(f"instructions not read again, the earlier ones are kept: {exc}")
+        if not block or (limit is not None and _compaction.estimate(block) > limit // 2):
+            return "", ""
+        return block, how
+
     def compact(self, focus: str = "") -> str:
         """The person's /compact, between turns: summarize now, whatever the threshold. Returns "compacted",
         "nothing" (no older messages to summarize) or "failed" (the event said why; the context is as it was)."""
@@ -1514,6 +1529,7 @@ class Agent:
         if prepared is None:
             return False
         self._check_cancel()
+        block, block_how = self._context_block(prepared["context"], limit)
         original, original_cfg = self.items, self.cfg
         last_context, context_est = self.meta["last_context_tokens"], self.context_est
         original_sha = self.transcript_sha
@@ -1524,7 +1540,10 @@ class Agent:
             self._compacting = True
             request = self._summary_request = _compaction.SummaryRequest(self)
             parts = []
-            tasks = [(prepared["history"], prepared["previous"], False)]
+            earlier = prepared["previous"]
+            if earlier and not block:             # no longer kept before the summary, so it goes into it
+                earlier = prepared["context"] + earlier
+            tasks = [(prepared["history"], earlier, False)]
             if prepared["prefix"]:
                 tasks.append((prepared["prefix"], "", True))
             for messages, previous, split in tasks:
@@ -1533,6 +1552,8 @@ class Agent:
                 # A split summary can have spent the budget on its first part.
                 if stop := self._budget_stop():
                     raise ValueError(stop)
+                if block:                         # it stays as it is: not to be paid for, or repeated, in the summary
+                    messages = _compaction.without_block(messages, prepared["context"])
                 content = _compaction.prompt(messages, self.provider, previous, split, focus)
                 request.items = [self.provider.user([{"type": "input_text", "text": content}])]
                 cap = int(original_cfg.get("max_output_tokens") or 16384)
@@ -1580,7 +1601,7 @@ class Agent:
             kept = [item.copy() for item in kept]
             self.provider.strip_reasoning(kept)
         replacement = [self.provider.user([{"type": "input_text", "text":
-                                           _compaction.PREFIX + summary + _compaction.SUFFIX}]), *kept]
+                                           block + _compaction.PREFIX + summary + _compaction.SUFFIX}]), *kept]
         if not summary or _compaction.estimate(replacement) >= _compaction.estimate(original):
             self.compaction_event("compaction_failed", error="the summary would not reduce the context")
             return False
@@ -1601,7 +1622,8 @@ class Agent:
         self.save_meta()
         self.compaction_event("compaction", tokens_before=before, estimated_tokens_after=self.context_est,
                               old_items=len(original), new_items=len(replacement), archive=str(archive),
-                              reason=reason, fallback=not opts["enabled"] and reason != "manual")
+                              reason=reason, fallback=not opts["enabled"] and reason != "manual",
+                              instructions=block_how)
         return True
 
     # ---- tools ------------------------------------------------------------------------------------------------------ #

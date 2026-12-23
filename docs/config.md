@@ -303,6 +303,11 @@ only an overflow error triggers it), or when the service reports an overflow. A 
 otherwise end as *context full*; a model that keeps its own context short never reaches it. Small models with short
 windows are the case it is for.
 
+**Instructions stay.** The block that opens a session (environment, `AGENTS.md`, the lists of skills, subagents and
+MCP servers) is not summarized: it is read again from disk and put before the summary, so an edited `AGENTS.md` or a
+new skill takes effect there. If a file cannot be read, the earlier block is kept. A block larger than half of the
+compaction threshold is summarized with the rest, and a block the model removed from its transcript is not put back.
+
 **On demand.** `/compact` in the terminal summarizes the same way at once, whatever `enabled` and the threshold say;
 `/compact WORDS` tells the summarizer what to focus on. It keeps `keep_recent_tokens` of recent messages, or only the
 last ones when the whole conversation is shorter than that. Esc stops it and leaves the context as it was.
@@ -318,8 +323,9 @@ paying to summarize it again.
 
 Before replacement, the entire original transcript is archived under
 `<session>/log/outputs/compaction-*.json`. Conversation history in the interface is retained. The model's active
-`transcript.json` becomes a summary user message followed by the recent native messages, and the model can still
-edit it. Setting `enabled` back to `false` stops future automatic summaries; it does not undo past ones.
+`transcript.json` becomes a user message (instructions, then the summary) followed by the recent native messages,
+and the model can still edit it. Setting `enabled` back to `false` stops future automatic summaries; it does not undo
+past ones.
 
 For different models, for example:
 
