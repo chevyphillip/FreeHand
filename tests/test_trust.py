@@ -151,3 +151,20 @@ def test_looking_at_a_repository_does_not_run_its_fsmonitor(tmp_path):
     snaps = Snapshots(tmp_path / "session", work)
     assert snaps.checkpoint("before") is not None
     assert not ran.exists()
+
+
+def test_one_instructions_file_reached_twice_is_given_once(tmp_path):
+    home = session.auth.home()
+    shared, work = tmp_path / "shared", tmp_path / "work"
+    for d in (home, shared, work):
+        d.mkdir(parents=True, exist_ok=True)
+    (shared / "AGENTS.md").write_text("Always answer in French.")
+    try:
+        (home / "AGENTS.md").symlink_to(shared / "AGENTS.md")
+    except OSError:
+        pytest.skip("no symlinks here")
+    for cwd in (home, shared):
+        block = session.context_block(cwd)
+        assert block.count("Always answer in French.") == 1 and "<project_instructions" not in block
+    (work / "AGENTS.md").write_text("Always answer in French.")    # another file, if the same words
+    assert "<project_instructions" in session.context_block(work)

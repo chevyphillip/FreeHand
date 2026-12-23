@@ -1140,7 +1140,8 @@ def context_block(cwd: Path, max_chars: int = 40000, project: bool = True,
     parts = [f"<environment>\n{environment(cwd)}\n</environment>"]
     mine = user_file()
     for f, tag in ([(mine, "user_instructions")] if mine else []) + [
-            (f, "project_instructions") for f in (project_files(cwd) if project else [])]:
+            (f, "project_instructions") for f in (project_files(cwd) if project else [])
+            if mine is None or f.resolve() != mine.resolve()]:    # one file reached twice
         text = f.read_text(encoding="utf-8", errors="replace")
         if len(text) > max_chars:
             text = text[:max_chars] + f"\n…[truncated; full file: {f}]"
